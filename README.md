@@ -14,14 +14,14 @@ An aggregated web-search provider for [DeepSeek Harness](https://github.com/deep
 - **Budget-aware** — each attempt gets its own deadline (default 10 s, 1–60 s), so one hung upstream cannot eat the tool-level budget; five to six full fallbacks still fit inside 60 s.
 - **Transparent failures** — when every attempt fails, the error reports each one (`[2] tavily/TAVILY_API_KEY#1: 401 unauthorized; …`). An empty queue raises `WEB_PROVIDER_UNAVAILABLE`; caller cancellation raises `WEB_ABORTED` immediately.
 - **Secret hygiene** — key literals are never logged and never appear in failure records (which cite `REF` / `REF#N` labels only); the settings card shows keys as masked tags and never echoes stored values back.
-- **Live configuration** — the settings card (设置 → 插件 → 插件配置 → *聚合网页搜索 / Aggregated web search*) edits the queue, keys, endpoints, and timeout; a committed change reaches the next search without a restart.
+- **Live configuration** — the Plugins page (侧边栏 → 插件 → *dsh-web-search-aggregation*, dsh ≥ 0.1.7) shows the full form right on the plugin's package page (and on the row's own page via its configure control); it edits the queue, keys, endpoints, and timeout, and a committed change reaches the next search without a restart.
 
 ## How it works
 
 | Half | Location | Responsibility |
 | --- | --- | --- |
 | Host (server) | `src/` | Registers the search provider (id `aggregated`) into `ctx.web`; `cordis.patch.yml` pins the web seam's `searchProvider` to it and inserts the plugin row carrying the default queue. |
-| Browser (client) | `src/client/` | Registers the *Aggregated web search* configuration card, which stages the queue and writes changes through the settings + credentials services. |
+| Browser (client) | `src/client/` | Registers the *Aggregated web search* configuration page on the Plugins page's `plugins.row.config` seat, which stages the queue and writes changes through the shared settings form + credentials services. |
 
 ```
 web_search (tool-web)
@@ -74,7 +74,7 @@ After a bundle plugin is added to the profile layer stack, **restart `dsh web`**
 
 ## Configuration
 
-The settings card (设置 → 插件 → 插件配置 → *Aggregated web search*) edits the `web-search-aggregation` settings section live:
+The Plugins page (侧边栏 → 插件) opens the form one click from the list: the *dsh-web-search-aggregation* card's **查看** lands on the package page with the full form between its description and its rows; the row's own **配置** control opens the same form under the plugin's title. It edits the `web-search-aggregation` settings section — derived from the plugin entry's `Config` schema — live:
 
 ![plugin configuration card](./search-plugin-config.png)
 

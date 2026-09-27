@@ -4,7 +4,7 @@
  * the card's slot entry injects.
  *
  * The queue is ONE structured section field (`providers`), staged whole: the
- * draft lives here until the card's save writes it in one `scope.set`. A
+ * draft lives here until the card's save writes it in one mutation. A
  * provider kind appears at most once, and each entry owns exactly one
  * credential — the kind's fixed `XXX_API_KEY` reference — whose value holds
  * all the provider's keys joined by `,`. Keys are added one at a time through
@@ -14,11 +14,15 @@
  * (presence facts only), so stored literals are never echoed back — a save
  * REPLACES the credential's whole value, and removing every tag clears it.
  *
+ * Since dsh 0.1.7 the scope is the shared `configForms` form for the plugin
+ * entry (reads ride the describe mirror; writes are revision-fenced path
+ * mutations), and key values cross through the `remote.credentials`
+ * namespace (batched `describe`, positional `set`/`unset`).
+ *
  * @module dsh-web-search-aggregation/client/controller
  */
 
-import type { IApiClient } from '@deepseek-ai/dsh-client-connection/client'
-import type { SettingsScope, SettingsScopeSnapshot } from '@deepseek-ai/dsh-client-runtime/client'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
     DEFAULT_ATTEMPT_TIMEOUT_MS,
     KIND_CREDENTIAL_REF,
@@ -38,10 +42,31 @@ export { KIND_CREDENTIAL_REF, KIND_DEFAULT_BASE_URL, KIND_KEY_PLACEHOLDER, PROVI
 export type { ProviderKind }
 
 /**
- * Settings namespace this card edits. Spelled here rather than imported: a
- * client package must not depend on a Host package.
+ * Settings namespace this card edits: the composition entry id, which is
+ * what the host's settings service keys the section derived from the
+ * plugin's Config schema by. Spelled here rather than imported: a client
+ * package must not depend on a Host package.
  */
 export const WEB_SEARCH_AGGREGATION_NS = 'web-search-aggregation'
+
+/**
+ * The slice of the generated `remote.credentials` namespace this card uses
+ * (structural: the browser bundle cannot value-import `@deepseek-ai/*`).
+ */
+export interface RemoteCredentialsFace {
+  /** Batched presence facts; the values themselves never ride. */
+  describe(refs: readonly string[]): Promise<RemoteCredentialsResult<Record<string, { configured?: boolean, writable?: boolean }>>>
+  /** Store one value under a reference. */
+  set(ref: string, value: string): Promise<RemoteCredentialsResult<unknown>>
+  /** Remove one reference. */
+  unset(ref: string): Promise<RemoteCredentialsResult<unknown>>
+}
+
+/** One remote call's envelope: accepted with a value, or refused. */
+export interface RemoteCredentialsResult<T> {
+  ok: boolean
+  value?: T
+}
 
 /** The section fields this card edits (mirrors the Host schema). */
 export interface AggregatedSettingsSection {
@@ -146,7 +171,7 @@ export interface AggregatedCardFace extends AggregatedCardActions {
 }
 
 /**
- * Bridges the `web-search-aggregation` scope and the credentials domain onto
+ * Bridges the `web-search-aggregation` form and the credentials domain onto
  * the card. The staged queue and the committed section are compared through
  * one normalization so reformatting-only edits never read dirty.
  */
@@ -161,17 +186,19 @@ export class AggregatedCardController {
   private failed = false
   private credentials = new Map<string, CredentialBadge>()
   private readonly listeners = new Set<() => void>()
+  /** The scope subscription, released by {@link dispose}. */
+  private readonly unsubscribe: () => void
 
   /**
-   * @param scope - the bound settings scope for the `web-search-aggregation` namespace.
-   * @param api - wire face used for the key values the entries write.
+   * @param scope - the shared configuration form for the `web-search-aggregation` entry.
+   * @param remoteCredentials - the credentials namespace the key values cross through.
    */
   constructor(
-    private readonly scope: SettingsScope<AggregatedSettingsSection>,
-    private readonly api: Pick<IApiClient, 'credentials'>,
+    private readonly scope: ConfigForm<AggregatedSettingsSection>,
+    private readonly remoteCredentials: RemoteCredentialsFace,
   ) {
     this.entries = this.seed(this.scope.getSnapshot())
-    this.scope.subscribe(() => {
+    this.unsubscribe = this.scope.subscribe(() => {
       // A scope change while the user is mid-edit is the section moving under
       // the drafts (another surface, a save landing): drafts win until the
       // user saves or discards, mirroring the shipped card-form semantics.
@@ -182,6 +209,12 @@ export class AggregatedCardController {
       void this.readCredentials()
     })
     void this.readCredentials()
+  }
+
+  /** Release the scope subscription and every bound store. */
+  dispose(): void {
+    this.unsubscribe()
+    this.listeners.clear()
   }
 
   /** Bind one projection of this controller as a snapshot store. */
@@ -328,15 +361,15 @@ export class AggregatedCardController {
         // The staged list is already clean (addKey trims and drops empties);
         // write it as the whole comma-joined replacement, in tag order.
         const joined = formatApiKeys(entry.keysDraft)
-        if (joined.length > 0) {
-          await this.api.credentials.set({ ref, value: joined })
-        } else {
+        const outcome = joined.length > 0
           // Every tag removed: clear the provider's single credential.
-          await this.api.credentials.unset({ ref })
-        }
+          ? await this.remoteCredentials.set(ref, joined)
+          : await this.remoteCredentials.unset(ref)
+        if (!outcome.ok) landed = false
       } catch (_credentialWriteFailure) {
-        // The Host refused (read-only shadow, locked store): surface via
-        // the badge re-read and keep the draft for correcting.
+        // The Host refused (read-only shadow, locked store) or the transport
+        // dropped the call: surface via the badge re-read and keep the draft
+        // for correcting.
         landed = false
       }
     }
@@ -345,36 +378,27 @@ export class AggregatedCardController {
       // the drafts so the card stops reporting a pending write.
       for (const entry of this.entries) entry.keysDraft = undefined
       if (this.queueReset) {
-        try {
-          await this.scope.unset('providers')
-        } catch (_queueResetFailure) {
-          landed = false
-        }
+        if (!await this.writeSetting(() => this.scope.unset('providers'))) landed = false
         if (landed) {
           const userLayer = this.scope.getSnapshot().user as Record<string, unknown> | undefined
           landed = userLayer === undefined || !Object.hasOwn(userLayer, 'providers')
         }
       } else {
         const value = this.committedEntries()
-        try {
-          await this.scope.set('providers', value)
-        } catch (_queueWriteFailure) {
-          // The Host refused the write: keep the drafts, flag the failure.
-          landed = false
-        }
+        if (!await this.writeSetting(() => this.scope.set('providers', value))) landed = false
         if (landed) {
           const userLayer = this.scope.getSnapshot().user as Record<string, unknown> | undefined
           landed = JSON.stringify(userLayer?.providers) === JSON.stringify(value)
         }
       }
       if (landed && stagedTimeoutReset) {
-        await this.scope.unset('attemptTimeoutMs')
+        await this.writeSetting(() => this.scope.unset('attemptTimeoutMs'))
       } else if (landed && stagedTimeoutDraft !== undefined) {
         const trimmed = stagedTimeoutDraft.trim()
         const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : undefined
         const timeout = parsed !== undefined && parsed >= MIN_ATTEMPT_TIMEOUT_MS && parsed <= MAX_ATTEMPT_TIMEOUT_MS ? parsed : undefined
-        if (timeout === undefined) await this.scope.unset('attemptTimeoutMs')
-        else await this.scope.set('attemptTimeoutMs', timeout)
+        if (timeout === undefined) await this.writeSetting(() => this.scope.unset('attemptTimeoutMs'))
+        else await this.writeSetting(() => this.scope.set('attemptTimeoutMs', timeout))
       }
     }
     if (landed) {
@@ -390,6 +414,22 @@ export class AggregatedCardController {
     void this.readCredentials()
   }
 
+  /**
+   * Await one section write and fold its refusal into the save's outcome;
+   * the shared form reports `false` (and reloads Host state) for a refused
+   * revision or validation, and a transport drop rejects.
+   * @param write - the queued write to await.
+   * @returns whether the Host accepted the write.
+   */
+  private async writeSetting(write: () => Promise<boolean>): Promise<boolean> {
+    try {
+      return await write()
+    } catch (_sectionWriteFailure) {
+      // The Host refused the write: keep the drafts, flag the failure.
+      return false
+    }
+  }
+
   /** The section's current committed value. */
   private section(): AggregatedSettingsSection {
     return this.scope.getSnapshot().value ?? {}
@@ -403,7 +443,7 @@ export class AggregatedCardController {
   }
 
   /** Seed drafts from one scope snapshot; `fromBase` reads the base layer (a staged queue reset). */
-  private seed(snapshot: SettingsScopeSnapshot<AggregatedSettingsSection>, fromBase = false): EntryDraft[] {
+  private seed(snapshot: ConfigFormSnapshot<AggregatedSettingsSection>, fromBase = false): EntryDraft[] {
     const rows = fromBase
       ? (snapshot.base as AggregatedSettingsSection | undefined)?.providers
       : snapshot.value?.providers
@@ -565,15 +605,15 @@ export class AggregatedCardController {
       ...(this.section().providers ?? []).map(entry => KIND_CREDENTIAL_REF[entry.kind]),
     ])]
     if (refs.length === 0) return
-    let response: Awaited<ReturnType<IApiClient['credentials']['describe']>>
+    let response: RemoteCredentialsResult<Record<string, { configured?: boolean, writable?: boolean }>>
     try {
-      response = await this.api.credentials.describe({ refs })
+      response = await this.remoteCredentials.describe(refs)
     } catch (_credentialReadFailure) {
       return
     }
-    if (!response.result.ok) return
+    if (!response.ok || response.value === undefined) return
     for (const ref of refs) {
-      const view = response.result.value.credentials[ref]
+      const view = response.value[ref]
       this.credentials.set(ref, {
         configured: view?.configured ?? false,
         writable: view?.writable ?? true,

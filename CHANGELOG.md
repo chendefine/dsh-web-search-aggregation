@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.11] - 2026-09-27
+
+### Changed
+
+- **Configuration migrated to the dsh ≥ 0.1.7 plugin-configuration system** (behavior unchanged; the queue, keys, endpoints, timeout, fallback, and secret handling all work exactly as before):
+  - Host half: the `web-search-aggregation` settings section is no longer installed through `installSettingsSection`/`settingsNamespace` (both deleted from `@deepseek-ai/dsh-settings` in 0.1.2-alpha.1, with the service itself reshaped in 0.1.7). It is now **derived from this plugin's `Config` schema**: `providers` and `attemptTimeoutMs` are declared `.volatile()`, so the host's settings service serves the section by entry id and a committed edit is pushed into the running plugin's volatile references — the provider re-reads them per request, the same live behavior the old `setSource` indirection provided, minus the registration. The `@deepseek-ai/dsh-settings` dependency is gone (nothing imports it any more); `@deepseek-ai/cosmokit` joins as a direct dependency for the `Volatile` type, and schemastery needs ≥ 3.18.4 (the first release with `.volatile()`).
+  - Browser half: the card moves from the retired `settings.plugin.item` slot (and the `settingsScope`/`connection` services, both gone in 0.1.7) to the Plugins page, into BOTH seats its slot contract offers a bundle: **`plugins.bundle.config`** (keyed by package name — the form renders on the plugin's package page, between its description and its rows, one click from the plugin list) and **`plugins.row.config`** (keyed `dsh-web-search-aggregation#web-search-aggregation` — the row keeps its configure control opening the same form under the plugin's own title). Both mounts ride `configForms.whileServed`, so a deployment without the host entry shows no trace of them, and one shared controller stages the edits across the two views. The form reads/writes through the shared `configForms` form (revision-fenced mutations over the describe mirror) and key values cross through the `remote.credentials` namespace (`describe(refs)` / `set(ref, value)` / `unset(ref)`). The queue editor, staging model, masked key tags, and save/discard semantics are unchanged; the disclosure-list chrome is replaced by the page-level form (the Plugins page draws the title/description), and the card answers the page's `summary` view with its one-liner.
+- Version bumped to 0.1.11 (`package.json`, and the stale `dsh.plugin.json` which still read 0.1.9); the upstream attribution `User-Agent` follows (`dsh-web-search-aggregation/0.1.11`, per the constant's own "bump with the package version" contract).
+
 ## [0.1.10] - 2026-08-24
 
 ### Fixed

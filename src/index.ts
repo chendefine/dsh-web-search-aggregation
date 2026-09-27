@@ -1,9 +1,13 @@
 /**
  * `dsh-web-search-aggregation`: registers the queue-backed
- * {@link AggregatedSearchProvider} with `ctx.web` and exposes its settings
- * section ('web-search-aggregation') so the web client's plugin-configuration
- * card can edit the queue live — a committed change reaches the next search
- * without a restart.
+ * {@link AggregatedSearchProvider} with `ctx.web`.
+ *
+ * The `web-search-aggregation` settings section is derived from this
+ * plugin's `Config` schema (dsh ≥ 0.1.7): its volatile fields are editable
+ * live on the Plugins page, and a committed change is pushed into the
+ * running config's volatile references — the provider re-reads them per
+ * search, so an edit reaches the next request without a restart or
+ * re-registration.
  *
  * A function plugin (NOT a default-export service): like the shipped search
  * providers, it registers INTO the web seam's search registry.
@@ -13,14 +17,13 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { credentialRef, isCredentialRefName } from '@deepseek-ai/dsh-credentials'
-import { installSettingsSection, settingsNamespace } from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-web'
-import { Config, resolveConfig } from './config.ts'
-import type { ConfigInput } from './config.ts'
-import type { AggregatedSearchConfig } from './types.ts'
+import { resolveConfig, snapshotsOf } from './config.ts'
+import type { AggregatedPluginConfig } from './config.ts'
 import { AggregatedSearchProvider, AGGREGATED_PROVIDER_ID } from './provider.ts'
 
-export { Config, DEFAULT_QUEUE, resolveConfig } from './config.ts'
+export { Config, DEFAULT_QUEUE, resolveConfig, snapshotsOf } from './config.ts'
+export type { AggregatedPluginConfig } from './config.ts'
 export {
   DEFAULT_ATTEMPT_TIMEOUT_MS,
   DEFAULT_KEY_REF,
@@ -87,34 +90,33 @@ export type {
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-web-search-aggregation'
 
-/** The capability seams this plugin registers into. */
+/**
+ * The capability seams this plugin registers into. The settings section
+ * needs no inject: the host's settings service derives it from the entry's
+ * `Config` schema (its volatile fields) by entry id.
+ */
 export const inject = ['web', 'credentials']
 
-/** Settings namespace carrying this provider's configuration card. */
-export const WEB_SEARCH_AGGREGATION_SETTINGS_NAMESPACE = settingsNamespace('web-search-aggregation')
+/**
+ * Settings namespace carrying this provider's configuration page: the
+ * composition entry id, which is what the settings service keys the
+ * derived section by.
+ */
+export const WEB_SEARCH_AGGREGATION_SETTINGS_NAMESPACE = 'web-search-aggregation'
 
 /**
  * Register the aggregated search provider with `ctx.web`.
  *
  * @param ctx - plugin context supplying the web seam and the credentials domain.
- * @param config - the composition entry config; also the settings section's base layer.
+ * @param config - the loader-resolved plugin config; its volatile fields are
+ *   live references a settings commit updates in place.
  */
-export function apply(ctx: Context, config: ConfigInput = {}): void {
-  // `current` is REASSIGNED by setSource when the settings scope attaches
-  // (possibly after this function returns), so the provider receives an
-  // indirection that re-resolves AND re-normalizes per call — the same wrapper
-  // idiom the shipped providers use.
-  let current: () => ConfigInput = () => config
-  installSettingsSection(ctx, WEB_SEARCH_AGGREGATION_SETTINGS_NAMESPACE, Config, config as AggregatedSearchConfig, {
-    setSource: (source) => {
-      current = source as () => ConfigInput
-    },
-    // The provider projects the section per search, so a committed change
-    // needs no re-registration.
-    onChange: () => {},
-  })
+export function apply(ctx: Context, config: AggregatedPluginConfig): void {
   ctx.web.registerSearchProvider(new AggregatedSearchProvider({
-    config: () => resolveConfig(current()),
+    // Re-read AND re-normalize per call: `snapshotsOf` dereferences the
+    // volatile references each time, so a queue committed from the settings
+    // page between two searches serves the second one.
+    config: () => resolveConfig(snapshotsOf(config)),
     resolveKey: async (ref) => {
       if (!isCredentialRefName(ref)) return undefined
       return (await ctx.credentials.resolve(credentialRef(ref)))?.value

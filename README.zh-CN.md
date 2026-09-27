@@ -8,13 +8,13 @@
 
 ## 特性
 
-- **优先级队列，有序回退** —— 每次请求自上而下逐个尝试：第一个返回结果的生效，失败的条目自动落到下一个。顺序在设置卡片中实时编辑；每个提供商最多入队一次。
+- **优先级队列，有序回退** —— 每次请求自上而下逐个尝试：第一个返回结果的生效，失败的条目自动落到下一个。顺序在配置页面中实时编辑；每个提供商最多入队一次。
 - **多 key 池 + 轮转** —— 每个提供商只读一个凭据（`ANYSEARCH_API_KEY` / `TINYFISH_API_KEY` / `TAVILY_API_KEY` / `BRAVE_SEARCH_API_KEY` / `EXA_API_KEY` / `FIRECRAWL_API_KEY` / `JINA_API_KEY` / `SERPAPI_API_KEY` / `SERPER_API_KEY`），其值为该提供商全部 key 用 `,` 拼接。同一条目内的 key 按轮转顺序尝试（每成功一次前进一格），在池内分摊负载与配额。
 - **开箱即用** —— AnySearch 允许匿名访问，没配任何 key 时队列即可完成搜索。出厂默认只是启用全部九家——先后顺序完全由你在卡片里编排；需 key 的条目在凭据就位前只是跳过。
 - **预算受控** —— 每次尝试有独立超时（默认 10s，范围 1–60s），一个挂死的上游吃不掉工具层预算；60s 内仍可容纳 5–6 轮完整回退。
 - **失败可读** —— 全部失败时错误信息逐条列出每次尝试（`[2] tavily/TAVILY_API_KEY#1: 401 unauthorized; …`）。队列为空抛 `WEB_PROVIDER_UNAVAILABLE`；调用方取消立即抛 `WEB_ABORTED`。
-- **密钥卫生** —— key 明文绝不进日志、绝不出现在失败记录里（只引用 `REF` / `REF#N` 标签）；设置卡片以打码 tag 展示，已存的值永不回显。
-- **热配置** —— 「设置 → 插件 → 插件配置 → *Aggregated web search（聚合网页搜索）*」卡片随时编辑队列、key、端点与超时；提交后对下一次搜索即时生效，无需重启。
+- **密钥卫生** —— key 明文绝不进日志、绝不出现在失败记录里（只引用 `REF` / `REF#N` 标签）；配置页面以打码 tag 展示，已存的值永不回显。
+- **热配置** —— 「插件」页面（侧边栏 → 插件 → *dsh-web-search-aggregation*，dsh ≥ 0.1.7）：插件包首页直接展示完整配置表单（行内「配置」入口打开同一表单）；随时编辑队列、key、端点与超时，提交后对下一次搜索即时生效，无需重启。
 
 ## 工作原理
 
@@ -74,7 +74,7 @@ bundle 插件加入 profile 层栈后需**重启 `dsh web`** 生效；卸载用 
 
 ## 配置项
 
-设置卡片（设置 → 插件 → 插件配置 → *聚合网页搜索*）实时编辑 `web-search-aggregation` 设置段：
+插件页面（侧边栏 → 插件）里 *dsh-web-search-aggregation* 卡片的「查看」直接落到插件包首页 —— 完整表单就展示在描述与组件行之间；组件行的「配置」入口打开的是同一表单。它实时编辑 `web-search-aggregation` 设置段（由插件条目的 `Config` schema 派生）：
 
 ![plugin configuration card](./search-plugin-config.png)
 
@@ -124,13 +124,13 @@ pnpm build       # tsc 声明 + tsdown（宿主 ESM + 客户端 module-registrat
 
 ```
 src/
-├── index.ts               # 宿主入口：注册 provider 与设置段
+├── index.ts               # 宿主入口：注册 provider（volatile Config 即设置段）
 ├── config.ts              # schemastery schema、默认值、队列归一化
 ├── provider.ts            # AggregatedSearchProvider：队列遍历、轮转、超时
 ├── keys.ts                # ',' 拼接 key 池词汇（解析/格式化/打码）
 ├── types.ts               # 队列条目、配置、单次尝试失败记录
 ├── adapters/              # AnySearch / Tavily / TinyFish / Brave / Exa / Firecrawl / Jina / SerpApi / Serper adapter + 共享 HTTP
-└── client/                # 浏览器半端：设置卡片、表单模型、多语言
+└── client/                # 浏览器半端：插件页配置卡片、表单模型、多语言
 tests/                     # config、keys/adapters、provider、client-controller
 ```
 

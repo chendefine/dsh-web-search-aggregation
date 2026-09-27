@@ -7,7 +7,7 @@
 
 /** Locale keys this card renders. */
 export type AggregationLocaleKey =
-  | 'title' | 'description'
+  | 'description'
   | 'attemptTimeout' | 'attemptTimeoutHint'
   | 'queueLabel' | 'queueHint'
   | 'kindAnysearch' | 'kindTinyfish' | 'kindTavily' | 'kindBrave' | 'kindExa' | 'kindFirecrawl' | 'kindJina' | 'kindSerpapi' | 'kindSerper'
@@ -18,7 +18,7 @@ export type AggregationLocaleKey =
   | 'kindAlreadyQueued' | 'duplicateKind'
   | 'baseURL'
   | 'overridden' | 'reset' | 'invalidText' | 'invalidNumber'
-  | 'expand' | 'collapse' | 'unsaved' | 'readOnly' | 'saveFailed'
+  | 'readOnly' | 'saveFailed'
   | 'discard' | 'save' | 'saving'
 
 /** This plugin's dictionary namespace, merged into the locale key map. */
@@ -30,7 +30,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 
 /** English copy. */
 export const en: Record<AggregationLocaleKey, string> = {
-  title: 'Aggregated web search',
   description: 'Serves web search through a prioritized queue of AnySearch / TinyFish / Tavily / Brave / Exa / Firecrawl / Jina / SerpApi / Serper.',
   attemptTimeout: 'Per-provider attempt timeout (ms)',
   attemptTimeoutHint: 'One attempt is cut off after this long and the queue moves to the next provider or key. 1000–60000.',
@@ -64,9 +63,6 @@ export const en: Record<AggregationLocaleKey, string> = {
   reset: 'Reset',
   invalidText: 'Not a valid value.',
   invalidNumber: 'Enter a number.',
-  expand: 'Expand',
-  collapse: 'Collapse',
-  unsaved: 'Unsaved',
   readOnly: 'Read-only',
   saveFailed: 'Saving failed; the edits are kept.',
   discard: 'Discard',
@@ -76,7 +72,6 @@ export const en: Record<AggregationLocaleKey, string> = {
 
 /** 中文文案。 */
 export const zh: Record<AggregationLocaleKey, string> = {
-  title: '聚合网页搜索',
   description: '按优先级队列依次调用 AnySearch / TinyFish / Tavily / Brave / Exa / Firecrawl / Jina / SerpApi / Serper 完成网页搜索',
   attemptTimeout: '单个提供商尝试超时（毫秒）',
   attemptTimeoutHint: '一次调用超过该时长即被切断，队列转向下一个 key 或下一个提供商。范围 1000–60000。',
@@ -110,9 +105,6 @@ export const zh: Record<AggregationLocaleKey, string> = {
   reset: '重置',
   invalidText: '不是有效值。',
   invalidNumber: '请输入数字。',
-  expand: '展开',
-  collapse: '收起',
-  unsaved: '未保存',
   readOnly: '只读',
   saveFailed: '保存失败，编辑内容已保留。',
   discard: '放弃',

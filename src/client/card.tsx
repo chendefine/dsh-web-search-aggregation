@@ -6,12 +6,19 @@
  * Each provider kind can be queued once; its one credential holds all its
  * keys joined by `,`.
  *
+ * The Plugins page asks for `view: 'summary'` (a row's description
+ * fallback) or `view: 'page'` (this form). The same component serves both
+ * seats it is registered into: the bundle's own page (between its
+ * description and its rows) and the row's page (under the plugin's own
+ * title); one controller stages the edits shared by the two.
+ *
  * @module dsh-web-search-aggregation/client/card
  */
 
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
-import { PluginCard } from './PluginCard.tsx'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
+import { CardForm } from './PluginCard.tsx'
 import { CheckboxField, KeysField, SectionHead, SelectField, ValueField } from './fields.tsx'
 import type { AggregatedCardFace, AggregatedCardState, EntryView, ProviderKind } from './controller.ts'
 import { KIND_CREDENTIAL_REF, KIND_DEFAULT_BASE_URL, KIND_KEY_PLACEHOLDER, PROVIDER_KINDS } from './controller.ts'
@@ -20,7 +27,7 @@ import css from './fields.module.css'
 
 /** Props the renderer binds for the aggregated-search card. */
 export type AggregatedCardProps =
-  PropsRuntime<'settings.plugin.item'>
+  (PropsRuntime<'plugins.bundle.config'> | PropsRuntime<'plugins.row.config'>)
   & PropsLocale<'web-search-aggregation'>
   & InjectFace<AggregatedCardFace>
 
@@ -137,29 +144,27 @@ function EntryBlock(props: {
 }
 
 /**
- * Render the aggregated-search card.
- * @param props - locale copy, the card snapshot, and its form actions.
- * @returns the card.
+ * Render the aggregated-search card: its one-liner for the list, or the
+ * staged form for the page.
+ * @param props - the view asked for, locale copy, the card snapshot, and its form actions.
+ * @returns the one-liner, the form, or nothing while the namespace is unavailable.
  */
 export function AggregatedCard(props: AggregatedCardProps) {
   const { t } = props
+  if (props.view === 'summary') return t('description')
   const state = props.useAggregatedCard(snapshot => snapshot)
+  if (!state.available) return null
   const disabled = !state.writable
   const queuedKinds = new Set(state.entries.map(entry => entry.kind))
   return (
-    <PluginCard
+    <CardForm
       copy={{
-        expand: t('expand'),
-        collapse: t('collapse'),
-        unsaved: t('unsaved'),
         readOnly: t('readOnly'),
         saveFailed: t('saveFailed'),
         discard: t('discard'),
         save: t('save'),
         saving: t('saving'),
       }}
-      title={t('title')}
-      description={t('description')}
       state={state}
       onSave={props.save}
       onDiscard={props.discard}
@@ -224,6 +229,6 @@ export function AggregatedCard(props: AggregatedCardProps) {
           </button>
         ))}
       </div>
-    </PluginCard>
+    </CardForm>
   )
 }

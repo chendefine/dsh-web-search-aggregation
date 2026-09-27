@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { IApiClient } from '@deepseek-ai/dsh-client-connection/client'
-import { AggregatedCardController, type AggregatedSettingsSection } from '../src/client/controller.ts'
+import { AggregatedCardController, type RemoteCredentialsFace, type RemoteCredentialsResult } from '../src/client/controller.ts'
+import type { AggregatedSettingsSection } from '../src/client/controller.ts'
+import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { CardShell } from '../src/client/form.ts'
 
-/** A minimal settings scope over one in-memory document, matching the client contract's read face. */
+/** A minimal configuration form over one in-memory document, matching the shared form contract's read face. */
 export interface ScopeOptions {
   base?: AggregatedSettingsSection
   user?: Record<string, unknown>
@@ -16,16 +17,18 @@ export class FakeScope {
     value: AggregatedSettingsSection | undefined
     base: AggregatedSettingsSection | undefined
     user: Record<string, unknown> | undefined
+    revision: number
+    mode: 'host'
   }
   private readonly listeners = new Set<() => void>()
 
   constructor(options: ScopeOptions = {}) {
     const user = options.user
     const value = { ...(options.base ?? {}), ...(user as AggregatedSettingsSection | undefined) }
-    this.snapshotState = { status: 'ready', writable: true, value, base: options.base, user }
+    this.snapshotState = { status: 'ready', writable: true, value, base: options.base, user, revision: 0, mode: 'host' }
   }
 
-  getSnapshot() {
+  getSnapshot(): ConfigFormSnapshot<AggregatedSettingsSection> {
     return this.snapshotState
   }
 
@@ -34,39 +37,36 @@ export class FakeScope {
     return () => { this.listeners.delete(listener) }
   }
 
-  async set(field: string, value: unknown): Promise<void> {
+  async set(field: string, value: unknown): Promise<boolean> {
     const user = { ...(this.snapshotState.user ?? {}) }
     user[field] = value
     this.commit(user)
+    return true
   }
 
-  async unset(field: string): Promise<void> {
+  async unset(field: string): Promise<boolean> {
     const user = { ...(this.snapshotState.user ?? {}) }
     delete user[field]
     this.commit(user)
+    return true
   }
 
   private commit(user: Record<string, unknown>): void {
     const value = { ...(this.snapshotState.base ?? {}), ...(user as AggregatedSettingsSection) }
-    this.snapshotState = { ...this.snapshotState, value, user }
+    this.snapshotState = { ...this.snapshotState, value, user, revision: this.snapshotState.revision + 1, mode: 'host' }
     for (const listener of this.listeners) listener()
   }
 }
 
-/** The credentials wire face as the controller uses it (rpc plumbing faked as never). */
-export function fakeCredentials(overrides: Partial<Pick<IApiClient['credentials'], 'set' | 'unset'>> = {}): Pick<IApiClient, 'credentials'> {
-  const set = overrides.set ?? vi.fn(async (_request: { ref: string, value: string }) => ({} as never))
-  const unset = overrides.unset ?? vi.fn(async (_request: { ref: string }) => ({} as never))
-  const describe = vi.fn(async (request: { refs: string[] }) => ({
-    rpcId: 'test' as never,
-    result: {
-      ok: true as const,
-      value: {
-        credentials: Object.fromEntries(request.refs.map(ref => [ref, { configured: ref.includes('OK'), writable: true }])),
-      },
-    },
-  }) as never)
-  return { credentials: { set, unset, describe } }
+/** The credentials wire face as the controller uses it (remote envelopes faked as never). */
+export function fakeCredentials(overrides: Partial<Pick<RemoteCredentialsFace, 'set' | 'unset'>> = {}): RemoteCredentialsFace {
+  const set = overrides.set ?? vi.fn(async (_ref: string, _value: string): Promise<RemoteCredentialsResult<unknown>> => ({ ok: true }))
+  const unset = overrides.unset ?? vi.fn(async (_ref: string): Promise<RemoteCredentialsResult<unknown>> => ({ ok: true }))
+  const describe = vi.fn(async (refs: readonly string[]): Promise<RemoteCredentialsResult<Record<string, { configured?: boolean, writable?: boolean }>>> => ({
+    ok: true,
+    value: Object.fromEntries(refs.map(ref => [ref, { configured: ref.includes('OK'), writable: true }])),
+  }))
+  return { describe, set, unset }
 }
 
 export function defaultSection(): ScopeOptions {
@@ -90,7 +90,7 @@ async function settled(): Promise<void> {
 describe('AggregatedCardController', () => {
   it('projects the committed queue with position, kinds, and one credential per kind', async () => {
     const scope = new FakeScope(defaultSection())
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const state = controller.inject().hooks.aggregatedCard.getSnapshot()
     expect(state.available).toBe(true)
@@ -105,8 +105,8 @@ describe('AggregatedCardController', () => {
 
   it('stages keys as an ordered tag list: save writes them joined, in order, through credentials', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials()
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'tvly-a')
@@ -120,7 +120,7 @@ describe('AggregatedCardController', () => {
     await settled()
     // The tag order became the comma-joined value, addressed by the kind's
     // single fixed reference.
-    expect(api.credentials.set).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY', value: 'tvly-a,tvly-b' })
+    expect(remote.set).toHaveBeenCalledWith('TAVILY_API_KEY', 'tvly-a,tvly-b')
     // And the queue landed in the user layer without any credential field on it.
     const user = scope.getSnapshot().user as Record<string, unknown> | undefined
     const providers = user?.providers as Array<{ kind: string }>
@@ -135,7 +135,7 @@ describe('AggregatedCardController', () => {
 
   it('masks each staged tag as head 12 + … + tail 2', async () => {
     const scope = new FakeScope(defaultSection())
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     const long = 'tvly-abcdefghijklmnop'
@@ -149,8 +149,8 @@ describe('AggregatedCardController', () => {
 
   it('appends keys in add order, which is the saved order', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials()
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'k3')
@@ -158,25 +158,25 @@ describe('AggregatedCardController', () => {
     face.addKey(1, 'k2')
     face.save()
     await settled()
-    expect(api.credentials.set).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY', value: 'k3,k1,k2' })
+    expect(remote.set).toHaveBeenCalledWith('TAVILY_API_KEY', 'k3,k1,k2')
   })
 
   it('splits a pasted comma-joined literal into several keys and drops duplicates', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials()
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'a, b ,a,,')
     face.save()
     await settled()
-    expect(api.credentials.set).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY', value: 'a,b' })
+    expect(remote.set).toHaveBeenCalledWith('TAVILY_API_KEY', 'a,b')
   })
 
   it('removes one staged key by tag position; removing the last stages a clear', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials()
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'a')
@@ -187,7 +187,7 @@ describe('AggregatedCardController', () => {
     expect(state.entries[1]?.keys.tags).toHaveLength(2)
     face.save()
     await settled()
-    expect(api.credentials.set).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY', value: 'a,c' })
+    expect(remote.set).toHaveBeenCalledWith('TAVILY_API_KEY', 'a,c')
 
     face.removeKey(1, 0)
     face.removeKey(1, 0)
@@ -195,7 +195,7 @@ describe('AggregatedCardController', () => {
     await settled()
     // The successful save cleared the draft; stage one key again, close it,
     // and saving an empty tag list clears the credential.
-    expect(api.credentials.unset).not.toHaveBeenCalled()
+    expect(remote.unset).not.toHaveBeenCalled()
     face.addKey(1, 'x')
     face.removeKey(1, 0)
     const cleared = face.hooks.aggregatedCard.getSnapshot()
@@ -203,25 +203,24 @@ describe('AggregatedCardController', () => {
     expect(cleared.entries[1]?.keys.tags).toHaveLength(0)
     face.save()
     await settled()
-    expect(api.credentials.unset).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY' })
+    expect(remote.unset).toHaveBeenCalledWith('TAVILY_API_KEY')
   })
 
   it('stores a single key bare, with no separator', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials()
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'tvly-only')
     face.save()
     await settled()
-    expect(api.credentials.set).toHaveBeenCalledWith({ ref: 'TAVILY_API_KEY', value: 'tvly-only' })
+    expect(remote.set).toHaveBeenCalledWith('TAVILY_API_KEY', 'tvly-only')
   })
 
   it('drops the staged key list without touching the credential on reset', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     face.addKey(0, 'as-1')
@@ -236,8 +235,7 @@ describe('AggregatedCardController', () => {
 
   it('refuses to queue a provider kind twice', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(scope as never, api)
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     face.addEntry('tavily')
@@ -260,8 +258,7 @@ describe('AggregatedCardController', () => {
     const duped = new FakeScope({
       base: { providers: [{ kind: 'tavily', enabled: true }, { kind: 'tavily', enabled: false }], attemptTimeoutMs: 10000 },
     })
-    const api = fakeCredentials()
-    const controller = new AggregatedCardController(duped as never, api)
+    const controller = new AggregatedCardController(duped as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const state = controller.inject().hooks.aggregatedCard.getSnapshot()
     expect(state.entries[0]?.invalidReason).toBeUndefined()
@@ -271,7 +268,7 @@ describe('AggregatedCardController', () => {
 
   it('reorders, disables, and removes entries as staged drafts', async () => {
     const scope = new FakeScope(defaultSection())
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     face.moveEntry(1, -1)
@@ -287,7 +284,7 @@ describe('AggregatedCardController', () => {
 
   it('stages and saves the timeout, and a reset un-inherits it', async () => {
     const scope = new FakeScope({ ...defaultSection(), user: { attemptTimeoutMs: 20000 } })
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     let state = face.hooks.aggregatedCard.getSnapshot()
@@ -305,13 +302,13 @@ describe('AggregatedCardController', () => {
     expect(state.timeout.overridden).toBe(true)
     face.save()
     await settled()
-    expect((scope.getSnapshot().user ?? {}).attemptTimeoutMs).toBeUndefined()
+    expect((scope.getSnapshot().user as Record<string, unknown> | undefined)?.attemptTimeoutMs).toBeUndefined()
   })
 
   it('stages a queue reset: seeds from the base layer and un-inherits on save', async () => {
     const userQueue = [{ kind: 'tinyfish' as const, enabled: true, baseURL: 'https://proxy.test' }]
     const scope = new FakeScope({ ...defaultSection(), user: { providers: userQueue } })
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     expect(face.hooks.aggregatedCard.getSnapshot().entries.map(entry => entry.kind)).toEqual(['tinyfish'])
@@ -323,7 +320,7 @@ describe('AggregatedCardController', () => {
 
     face.save()
     await settled()
-    expect((scope.getSnapshot().user ?? {}).providers).toBeUndefined()
+    expect((scope.getSnapshot().user as Record<string, unknown> | undefined)?.providers).toBeUndefined()
     state = face.hooks.aggregatedCard.getSnapshot()
     expect(state.entries.map(entry => entry.kind)).toEqual(['anysearch', 'tavily'])
     expect(state.dirty).toBe(false)
@@ -331,7 +328,7 @@ describe('AggregatedCardController', () => {
 
   it('marks configured/unset badges from the credentials domain', async () => {
     const scope = new FakeScope(defaultSection())
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const state = controller.inject().hooks.aggregatedCard.getSnapshot()
     // fakeCredentials marks refs containing 'OK' configured.
@@ -341,8 +338,23 @@ describe('AggregatedCardController', () => {
 
   it('keeps drafts when a credentials write fails to land', async () => {
     const scope = new FakeScope(defaultSection())
-    const api = fakeCredentials({ set: vi.fn(async () => { throw new Error('write refused') }) })
-    const controller = new AggregatedCardController(scope as never, api)
+    const remote = fakeCredentials({ set: vi.fn(async () => ({ ok: false })) })
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
+    await settled()
+    const face = controller.inject()
+    face.addKey(1, 'tvly-a')
+    face.save()
+    await settled()
+    const state = face.hooks.aggregatedCard.getSnapshot()
+    expect(state.failed).toBe(true)
+    expect(state.dirty).toBe(true)
+    expect(state.entries[1]?.keys.staged).toBe(true)
+  })
+
+  it('keeps drafts when a credentials call is refused by the transport', async () => {
+    const scope = new FakeScope(defaultSection())
+    const remote = fakeCredentials({ set: vi.fn(async () => { throw new Error('write refused') }) })
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, remote)
     await settled()
     const face = controller.inject()
     face.addKey(1, 'tvly-a')
@@ -356,8 +368,8 @@ describe('AggregatedCardController', () => {
 
   it('keeps drafts when a section write fails to land', async () => {
     const scope = new FakeScope(defaultSection())
-    scope.set = async () => { throw new Error('write refused') }
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    scope.set = async () => false
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const face = controller.inject()
     face.addEntry('tinyfish')
@@ -371,7 +383,7 @@ describe('AggregatedCardController', () => {
 
   it('reports the shell facts the chrome renders', async () => {
     const scope = new FakeScope(defaultSection())
-    const controller = new AggregatedCardController(scope as never, fakeCredentials())
+    const controller = new AggregatedCardController(scope as unknown as ConfigForm<AggregatedSettingsSection>, fakeCredentials())
     await settled()
     const state = controller.inject().hooks.aggregatedCard.getSnapshot()
     const shell: CardShell = {
